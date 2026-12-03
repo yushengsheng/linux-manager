@@ -17,6 +17,12 @@ build/
 /新版v*/
 .DS_Store
 .repository-sync/
+.runtime/
+desktop/node_modules/
+desktop/dist/
+node_modules/
+desktop/plugin/node_modules
+desktop/plugin/dist/
 profiles.json
 history.json
 known_hosts*

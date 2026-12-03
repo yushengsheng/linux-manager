@@ -4,6 +4,7 @@ import hashlib
 import json
 import urllib.parse
 
+from .models import server_endpoint
 from .vault import vault_alias
 
 SERVICE_PROTOCOLS = {"exchange": "TCP", "hysteria2": "UDP", "reality": "TCP", "xui": "TCP", "nginx": "TCP", "cliproxyapi": "TCP"}
@@ -70,7 +71,8 @@ def frontend_port_protocol(data, number):
 
 
 def server_key(connection):
-    return hashlib.sha256((connection.host.lower()+':'+str(connection.port)).encode()).hexdigest()[:16]
+    host, port = server_endpoint(connection.host, connection.port)
+    return hashlib.sha256((host + ':' + str(port)).encode()).hexdigest()[:16]
 
 
 def credential_alias(connection, service):

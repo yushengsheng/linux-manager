@@ -1,0 +1,38 @@
+{
+  "id": "local-linux-manager",
+  "name": "Linux 服务器管理",
+  "version": "1.0.0",
+  "description": "本机服务器档案、专用部署和恢复，与 Termix 通用工具共用工作台。",
+  "author": {"name": "linux-manager"},
+  "license": "Apache-2.0",
+  "repository": "https://github.com/yushengsheng/linux-manager",
+  "category": "Infrastructure",
+  "icon": "Server",
+  "runtime": "desktop",
+  "engine": {"termix": "=26.11.3", "api": "^2.9.0"},
+  "capabilities": [
+    "network:outbound", "network:serve", "hosts:read", "hosts:write",
+    "hosts:lock", "hosts:connect-policy", "auth:provide", "kv:own",
+    "desktop:local", "ui:layout", "ui:surface"
+  ],
+  "env": [
+    {"name": "LM_BRIDGE_URL", "description": "本次启动的本机业务接口", "required": true},
+    {"name": "LM_BRIDGE_TOKEN", "description": "本机业务接口会话认证", "required": true, "secret": true},
+    {"name": "LM_BRIDGE_AUTH_TOKEN", "description": "仅限后端的钥匙串解析认证", "required": true, "secret": true}
+  ],
+  "sandbox": {"alwaysOn": true, "schedules": [], "events": [], "registry": ["local-linux-manager.brandingProvider"]},
+  "contributes": {
+    "layouts": [{"id": "linux-manager", "label": "layout.name", "description": "layout.description"}],
+    "tabs": [
+      {"id": "dashboard", "titleKey": "workspace.title", "icon": "LayoutDashboard", "openFrom": ["rail"]},
+      {"id": "local-linux-manager", "titleKey": "workspace.title", "icon": "Server", "openFrom": ["rail"]}
+    ],
+    "auth": {"sshAuthTypes": ["local-linux-manager-auth"], "secretSchemes": ["local-linux-manager"]},
+    "permissions": [{
+      "name": "use", "titleKey": "permissions.use.title",
+      "descriptionKey": "permissions.use.description", "defaultRoles": ["admin"]
+    }]
+  },
+  "locales": "locales",
+  "platforms": ["darwin"]
+}

@@ -1,0 +1,17 @@
+{
+  "workspace": { "title": "服务器工作台" },
+  "layout": {
+    "name": "Linux 服务器管理",
+    "description": "以服务器和项目为中心的简洁本机工作台"
+  },
+  "auth": {
+    "label": "本机钥匙串",
+    "description": "使用现有服务器档案和本机钥匙串连接。"
+  },
+  "permissions": {
+    "use": {
+      "title": "使用本机管理",
+      "description": "读取本机档案，管理所选服务器和专用应用。"
+    }
+  }
+}

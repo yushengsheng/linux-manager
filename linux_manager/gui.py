@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import queue
 import secrets
-import socket
 import sys
 import threading
 import time
@@ -18,7 +17,7 @@ import webbrowser
 
 from . import APP_NAME, VERSION
 from .controller import Controller
-from .models import Connection, ManagerError, Redactor, SERVICES, Store, validate_password, validate_port, validate_user
+from .models import Connection, ManagerError, Redactor, SERVICES, Store, server_endpoint, validate_password, validate_port, validate_user
 from .releases import LATEST_STABLE, SPECIFIC_VERSION, KEEP_CURRENT, exchange_version
 from .help_texts import HELP
 from .widgets import HelpAction, ScrollPage, install_check_style, sync_tree
@@ -29,6 +28,8 @@ from .transport import WaitingStopped
 from .oauth_contract import OAUTH_PROVIDERS
 from .client_config import CLIENTS, ClientConfigurator, chat_models, gateway_connection, gateway_models
 from .client_apps import installed_applications, resolve_application
+from .paths import data_directory
+from .askpass import answer_askpass
 
 from .gui_common import BG, INK, MUTED, BLUE
 from .gui_connections import ConnectionPages
@@ -51,33 +52,10 @@ NAVIGATION = {
 }
 
 
-def data_directory():
-    if getattr(sys, "frozen", False) or "--desktop-data" in sys.argv:
-        return Path.home() / "Library/Application Support/linux服务器管理"
-    return BASE / "data/linux-manager"
-
-
-def answer_askpass():
-    """Frozen helper mode: answer OpenSSH without starting another window."""
-    endpoint = os.environ.get("LM_ASKPASS_SOCKET", "")
-    if not endpoint or not Path(endpoint).name == "askpass.sock":
-        return 1
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(5)
-        client.connect(endpoint)
-        data = b""
-        while chunk := client.recv(4096):
-            data += chunk
-            if len(data) > 4096:
-                return 1
-    os.write(1, data)
-    return 0
-
-
 class App(ConnectionPages, OverviewPage, AccountsPage, SecurityPage, ApplicationPages, HistoryPage, tk.Tk):
     def __init__(self, development_profile=False):
         super().__init__()
-        self.title(APP_NAME)
+        self.title(f"{APP_NAME} v{VERSION}")
         self.geometry("1180x820")
         self.minsize(1080, 760)
         self.configure(bg=BG)
@@ -241,7 +219,7 @@ class App(ConnectionPages, OverviewPage, AccountsPage, SecurityPage, Application
         header.pack(fill="x")
         ttk.Label(header, text=APP_NAME, style="Title.TLabel").pack(side="left")
         edition = "本地桌面版" if getattr(sys, "frozen", False) else "本地源码版"
-        ttk.Label(header, text=f"  {VERSION} · {edition}", style="Chrome.TLabel").pack(side="left")
+        ttk.Label(header, text=f"  v{VERSION} · {edition}", style="Chrome.TLabel").pack(side="left")
         self._check(header, "隐藏连接与账号信息", self.privacy, self._privacy_changed).pack(side="right")
         self._button(header, "使用说明", lambda: self._help()).pack(side="right", padx=10)
         self._button(header, "断开连接", self._disconnect).pack(side="right")
@@ -1032,11 +1010,11 @@ class App(ConnectionPages, OverviewPage, AccountsPage, SecurityPage, Application
             updated = result["connection"]
             self.profiles = result["local_profiles"]
             self.key_encryption.update(result["local_key_encryption"])
-            self.sessions = {p.identifier: self.sessions.get(p.identifier, p) if p.host != c.host else p for p in self.profiles}
+            self.sessions = {p.identifier: self.sessions.get(p.identifier, p) if server_endpoint(p.host, p.port) != server_endpoint(c.host, c.port) else p for p in self.profiles}
             self._profile_options(); self._load_profile(updated)
             self.report = None; self.account_detail = None
             for p in self.profiles:
-                if p.host == c.host:
+                if server_endpoint(p.host, p.port) == server_endpoint(c.host, c.port):
                     self.fleet_reports.pop(p.identifier, None)
                     self.fleet_states[p.identifier] = ("请重新检查", "—")
             self.plan_password.set(""); self.plan_phrase.set("")
@@ -1076,11 +1054,11 @@ class App(ConnectionPages, OverviewPage, AccountsPage, SecurityPage, Application
             sessions, _ = self.controller.synchronize_profiles(list(self.sessions.values()), c, updated, params)
             self.sessions = {profile.identifier: profile for profile in sessions}
             for profile in self.profiles:
-                if profile.host == c.host:
+                if server_endpoint(profile.host, profile.port) in {server_endpoint(c.host, c.port), server_endpoint(updated.host, updated.port)}:
                     self.fleet_reports.pop(profile.identifier, None)
                     self.fleet_states[profile.identifier] = ("配置已变更，请重新检查", "—")
             if params["operation"] == "uninstall":
-                identities = {server_key(profile) for profile in [c, updated, *self.profiles] if profile.host == c.host}
+                identities = {server_key(profile) for profile in [c, updated, *self.profiles] if server_endpoint(profile.host, profile.port) == server_endpoint(c.host, c.port)}
                 for identity in identities:
                     self.project_details.pop((identity, params["service"]), None)
                     self.project_logs.pop((identity, params["service"]), None)
@@ -1756,12 +1734,16 @@ class App(ConnectionPages, OverviewPage, AccountsPage, SecurityPage, Application
         def worker():
             from .vault import vault_alias
             saved = self.store.vault.get(vault_alias("task-password", identifier))
-            return saved.get("password", "") if saved.get("host") == c.host else ""
-        def done(value):
+            record = next((row for row in reversed(self.store.history()) if row.get("task_id") == identifier), None)
+            if not Controller.password_task_matches(c, saved, record):
+                return "", ""
+            return saved["password"], Controller.password_task_message(saved)
+        def done(result):
+            value, note = result
             if not value:
-                messagebox.showinfo("本次新密码", "这条操作没有本机口令副本，或账号已删除。旧版本的记录不会补生成密码。", parent=self)
+                messagebox.showinfo("本次新密码", "这条操作没有当前 SSH 端点的本机口令副本，或旧记录无法归属。", parent=self)
                 return
-            self._secret_dialog("本次设置的新密码（是否生效请核对任务结果）", value)
+            self._secret_dialog("本次设置的新密码（是否生效请核对任务结果）\n" + note, value)
         self._run(worker, done, "读取本机钥匙串中的本次新密码…")
 
     def _recover(self):

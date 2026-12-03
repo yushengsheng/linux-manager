@@ -16,7 +16,7 @@ on run
         if launchStep is "定位本地源码" and code is 1 then
             set detail to "请将此启动器放在 linux服务器管理.py 与 linux_manager 源码目录旁边，不能单独移动启动器。"
         else if launchStep is "检查本机 Python" and code is 1 then
-            set detail to "未找到可用的 Python 3.11 或更新版本（需要 Tk 和 segno）。请使用自带运行环境的独立安装包，或先安装源码依赖。"
+            set detail to "未找到可用的 Python 3.11 或更新版本（需要 segno）。请先安装源码依赖并运行 desktop/prepare.py。"
         else
             set detail to launchStep & "失败（错误 " & code & "）。请检查本地源码与运行环境；服务器未因此执行操作。"
         end if

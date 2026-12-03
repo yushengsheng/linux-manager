@@ -1,4 +1,6 @@
 import json
+import contextlib
+import io
 import plistlib
 from pathlib import Path
 import tempfile
@@ -48,12 +50,14 @@ class ReleaseMetadataTests(unittest.TestCase):
                 build_desktop.configure_bundle(self.bundle)
         run.assert_not_called()
 
-    def test_universal_build_rejects_a_single_architecture_python_before_writing(self):
-        import types
+    def test_intel_and_universal_builds_are_rejected_before_writing(self):
         work = self.bundle.parent / 'not-created'
-        with mock.patch.object(build_desktop.sys, 'argv', ['build_desktop.py', '--target-arch', 'universal2']), mock.patch.object(build_desktop.platform, 'system', return_value='Darwin'), mock.patch.object(build_desktop, 'WORK', work), mock.patch.object(build_desktop.subprocess, 'run', return_value=types.SimpleNamespace(returncode=0, stdout='arm64')):
-            with self.assertRaisesRegex(SystemExit, 'universal2 Python'):
-                build_desktop.main()
+        for architecture in ('x86_64', 'universal2'):
+            with self.subTest(architecture=architecture), mock.patch.object(build_desktop.sys, 'argv', ['build_desktop.py', '--target-arch', architecture]), mock.patch.object(build_desktop, 'WORK', work), mock.patch.object(build_desktop.subprocess, 'run') as run, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    build_desktop.main()
+                self.assertEqual(error.exception.code, 2)
+                run.assert_not_called()
         self.assertFalse(work.exists())
 
     def test_rebuild_removes_stale_modules_and_excludes_cache_files(self):

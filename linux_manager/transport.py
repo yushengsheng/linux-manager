@@ -73,8 +73,19 @@ class Askpass:
         self.secret = secret
         self.server = None
         self.thread = None
+        self.socket_directory = None
+        self.stop = threading.Event()
+        self._client = None
+        self._client_lock = threading.Lock()
 
     def __enter__(self) -> dict:
+        try:
+            return self._start()
+        except BaseException:
+            self.__exit__(*sys.exc_info())
+            raise
+
+    def _start(self) -> dict:
         self.socket_directory = tempfile.TemporaryDirectory(prefix="lm-ask-", dir="/tmp")
         endpoint = Path(self.socket_directory.name) / "askpass.sock"
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -82,14 +93,21 @@ class Askpass:
         endpoint.chmod(0o600)
         self.server.listen(4)
         self.server.settimeout(0.25)
-        self.stop = threading.Event()
 
         def serve():
             while not self.stop.is_set():
                 try:
                     client, _ = self.server.accept()
                     with client:
-                        client.sendall(self.secret.encode() + b"\n")
+                        with self._client_lock:
+                            if self.stop.is_set():
+                                break
+                            self._client = client
+                        try:
+                            client.sendall(self.secret.encode() + b"\n")
+                        finally:
+                            with self._client_lock:
+                                self._client = None
                 except socket.timeout:
                     continue
                 except OSError:
@@ -109,12 +127,35 @@ class Askpass:
 
     def __exit__(self, *args):
         self.stop.set()
-        if self.server:
-            self.server.close()
-        if self.thread:
-            self.thread.join(timeout=1)
-        self.socket_directory.cleanup()
-        self.secret = ""
+        try:
+            try:
+                with self._client_lock:
+                    client = self._client
+                try:
+                    if client is not None:
+                        with contextlib.suppress(OSError):
+                            client.shutdown(socket.SHUT_RDWR)
+                        client.close()
+                finally:
+                    if self.thread and self.thread.is_alive():
+                        # Darwin does not interrupt listen/accept on close.
+                        # Wake only our private listener; stop prevents a reply.
+                        with contextlib.suppress(OSError):
+                            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wake:
+                                wake.settimeout(0.25)
+                                wake.connect(str(Path(self.socket_directory.name) / "askpass.sock"))
+                        self.thread.join(timeout=1)
+            finally:
+                try:
+                    if self.server:
+                        self.server.close()
+                finally:
+                    self.secret = ""
+                    if self.socket_directory:
+                        self.socket_directory.cleanup()
+        except Exception:
+            if not args or args[0] is None:
+                raise
 
 
 class SSH:

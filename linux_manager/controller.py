@@ -10,7 +10,7 @@ import os
 import secrets
 import threading
 
-from .models import Connection, ManagerError, Store, atomic_private, validate_password, validate_user
+from .models import Connection, ManagerError, Store, atomic_private, server_endpoint, validate_password, validate_user
 from .transport import SSH, Askpass, ConnectionInterrupted, AuthenticationFailed, WaitingStopped
 from .project_info import credential_alias, information_rows, server_key
 from .vault import LocalVault, vault_alias
@@ -88,13 +88,41 @@ class Controller:
                 data["tasks"].append({"id": identifier, "operation": row["operation"], "state": "submission_unknown", "message": "本机已保存提交编号；服务器列表尚未显示此任务，请核对后再操作，不要重跑整个方案。", "events": []})
         return data
 
+    def _password_history(self):
+        return {row["task_id"]: row for row in self.store.history()
+                if row.get("operation") in {"create_admin", "password"} and isinstance(row.get("task_id"), str)}
+
+    @staticmethod
+    def password_task_matches(connection, saved, record=None):
+        if not isinstance(saved, dict) or not isinstance(saved.get("host"), str) or not isinstance(saved.get("password"), str) or not saved["password"]:
+            return False
+        if saved["host"].lower() != connection.host.lower():
+            return False
+        if "port" in saved:
+            return type(saved["port"]) is int and server_endpoint(saved["host"], saved["port"]) == server_endpoint(connection.host, connection.port)
+        return bool(record and record.get("server_id") == connection.identifier
+                    and record.get("operation") in {"create_admin", "password"})
+
+    @staticmethod
+    def password_task_message(saved):
+        if "port" not in saved:
+            return "旧密码副本未记录 SSH 端口，仅按原档案编号关联；请先核对原任务的服务器，不要直接尝试登录。"
+        return "本次设置的新密码；是否生效请核对原任务结果。"
+
+    def _migrate_password_tasks(self, original, updated):
+        for identifier, record in self._password_history().items():
+            alias = vault_alias("task-password", identifier)
+            saved = self.store.vault.get(alias)
+            if "port" in saved and self.password_task_matches(original, saved, record):
+                self.store.vault.put(alias, saved | {"port": updated.port})
+
     def saved_password_tasks(self, connection):
-        latest = {row["task_id"]: row for row in self.store.history() if row.get("operation") in {"create_admin", "password"} and isinstance(row.get("task_id"), str)}
         tasks = []
-        for identifier, row in reversed(list(latest.items())):
+        for identifier, row in reversed(list(self._password_history().items())):
             saved = self.store.vault.get(vault_alias("task-password", identifier))
-            if saved.get("host") == connection.host and saved.get("password"):
-                tasks.append({"id": identifier, "operation": row["operation"], "state": row["state"], "message": row.get("message", "本机口令副本；请核对任务结果。")})
+            if self.password_task_matches(connection, saved, row):
+                message = self.password_task_message(saved) if "port" not in saved else row.get("message") or self.password_task_message(saved)
+                tasks.append({"id": identifier, "operation": row["operation"], "state": row["state"], "message": message})
         return {"tasks": tasks}
 
     def _project_information(self, connection, service, data):
@@ -404,6 +432,8 @@ class Controller:
                 connection = fallback
             except ConnectionInterrupted as error:
                 last = error
+                if fallback is not None and connection != fallback and server_endpoint(connection.host, connection.port) != server_endpoint(fallback.host, fallback.port):
+                    connection = fallback
             if attempt + 1 < self.CONNECTION_ATTEMPTS:
                 progress({"task_id": request.get("task_id"), "state": "running", "progress": 0, "message": f"连接暂时中断，正在重新连接并读取原任务（{attempt + 2}/{self.CONNECTION_ATTEMPTS}）；不会重复执行。"})
                 self._wait(min(2, max(0, deadline - time.monotonic())) if deadline is not None else 2, cancel_event)
@@ -525,7 +555,7 @@ class Controller:
                 if params.get("service") == "exchange" and params.get("maintenance_confirmed") is not True:
                     raise ManagerError("请先在交易网页停止交易并完成撤单、清理，再卸载交易系统。")
             if params["operation"] in {"create_admin", "password"}:
-                values = {"host": connection.host, "username": validate_user(params["username"]), "password": validate_password(params["new_password"])}
+                values = {"host": connection.host, "port": connection.port, "username": validate_user(params["username"]), "password": validate_password(params["new_password"])}
                 alias = vault_alias("task-password", identifier)
                 # Keep a per-task copy even for an account without a saved
                 # login profile; never replace the verified login in advance.
@@ -577,18 +607,19 @@ class Controller:
                 values = self.store.vault.get(credential_alias(original,kind))
                 if values:
                     self.store.vault.put(credential_alias(connection,kind),values)
+            self._migrate_password_tasks(original, connection)
         profiles, identifiers = self.synchronize_profiles(self.store.profiles(), original, connection, params)
         self.store.save(profiles, update_identifiers=identifiers)
         if params["operation"] == "delete_user":
             for profile in profiles:
-                if profile.host == original.host and profile.username == params["username"]:
+                if server_endpoint(profile.host, profile.port) == server_endpoint(original.host, original.port) and profile.username == params["username"]:
                     self.store.vault.delete(vault_alias("security-recovery", profile.identifier))
         if params["operation"] in {"delete_user", "rename_user"}:
             target = params["old_username"] if params["operation"] == "rename_user" else params["username"]
-            aliases = {vault_alias("task-password", row["task_id"]) for row in self.store.history() if row.get("operation") in {"create_admin", "password"} and isinstance(row.get("task_id"), str)}
-            for alias in aliases:
+            for task_id, record in self._password_history().items():
+                alias = vault_alias("task-password", task_id)
                 saved = self.store.vault.get(alias)
-                if saved.get("host") == original.host and saved.get("username") == target:
+                if self.password_task_matches(original, saved, record) and saved.get("username") == target:
                     if params["operation"] == "delete_user":
                         self.store.vault.delete(alias)
                     else:
@@ -600,14 +631,18 @@ class Controller:
         return status, connection
 
     def synchronize_profiles(self, profiles, original, updated, params):
+        """Apply an execute-verified change only to its proven SSH endpoints."""
         result, identifiers = [], set()
         operation = params["operation"]
+        endpoints = {server_endpoint(original.host, original.port)}
+        if operation == "ssh" and original.host.lower() == updated.host.lower():
+            endpoints.add(server_endpoint(updated.host, updated.port))
         for profile in profiles:
             changes = {}
             if profile.identifier == updated.identifier:
                 profile = updated
                 identifiers.add(profile.identifier)
-            elif profile.host == original.host:
+            elif server_endpoint(profile.host, profile.port) in endpoints:
                 target = params.get("old_username") if operation == "rename_user" else params.get("username")
                 if profile.username == target:
                     if operation == "password":
@@ -631,7 +666,7 @@ class Controller:
         result = self.transport(connection).call({"action": "account_details", "username": account})
         paths = []
         for profile in self.store.profiles():
-            if profile.host == connection.host and profile.username == account and profile.auth == "key" and profile.key_path:
+            if server_endpoint(profile.host, profile.port) == server_endpoint(connection.host, connection.port) and profile.username == account and profile.auth == "key" and profile.key_path:
                 paths.append(profile.key_path)
         result["local_private_keys"] = list(dict.fromkeys(paths))
         result["local_key_encryption"] = {path: encrypted_key(path) for path in result["local_private_keys"]}

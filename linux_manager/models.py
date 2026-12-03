@@ -45,6 +45,8 @@ def validate_user(value: str) -> str:
 
 
 def validate_port(value: str | int) -> int:
+    if not isinstance(value, (str, int)) or isinstance(value, bool):
+        raise ManagerError("端口必须是 1 至 65535 的整数。")
     try:
         port = int(value)
     except (ValueError, TypeError):
@@ -96,6 +98,10 @@ class Connection:
         return Connection(**(asdict(self) | values))
 
 
+def server_endpoint(host: str, port: int) -> tuple[str, int]:
+    return host.lower(), int(port)
+
+
 class Redactor:
     def __init__(self, *values: str):
         self.values = set(v for v in values if v)
@@ -137,43 +143,87 @@ class Store:
         self.directory = directory
         self.vault = vault if vault is not None else LocalVault()
         self.last_warning = ""
+        self._unread_credentials = set()
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         directory.chmod(0o700)
 
+    def _profile_records(self):
+        path = self.directory / "profiles.json"
+        try:
+            try:
+                content = path.read_text()
+            except FileNotFoundError:
+                if not path.is_symlink():
+                    return []
+                raise ValueError()
+            rows = json.loads(content)
+            if not isinstance(rows, list):
+                raise ValueError()
+            identifiers = set()
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise ValueError()
+                identifier = row.get("identifier")
+                if not isinstance(identifier, str) or not re.fullmatch(r"[a-f0-9]{16}", identifier) or identifier in identifiers:
+                    raise ValueError()
+                identifiers.add(identifier)
+                for key in ("label", "host", "username", "auth", "key_path"):
+                    if key in row and not isinstance(row[key], str):
+                        raise ValueError()
+                if "remember" in row and type(row["remember"]) is not bool:
+                    raise ValueError()
+                if "port" in row and (type(row["port"]) is not int or not 1 <= row["port"] <= 65535):
+                    raise ValueError()
+                if row.get("auth", "password") not in {"password", "key"}:
+                    raise ValueError()
+            return rows
+        except (OSError, ValueError, TypeError):
+            raise ManagerError("本机服务器档案无法读取或格式损坏；原文件已保留，已阻止覆盖。请先恢复档案后重试。") from None
+
     def profiles(self) -> list[Connection]:
         self.last_warning = ""
-        try:
-            rows = json.loads((self.directory / "profiles.json").read_text())
-            allowed = set(Connection.__dataclass_fields__) - {"password", "key_passphrase", "sudo_password"}
-            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-                return []
-            profiles = [Connection(**{k: v for k, v in row.items() if k in allowed}) for row in rows]
-            for connection in profiles:
-                if connection.remember:
-                    try:
-                        values = self.vault.get(connection.identifier)
-                        for key in ["password", "key_passphrase", "sudo_password"]:
-                            if isinstance(values.get(key), str):
-                                setattr(connection, key, values[key])
-                    except (ManagerError, ValueError, TypeError):
-                        self.last_warning = "本机登录信息未能读取，请重新填写或允许本程序访问钥匙串。"
-            return profiles
-        except (OSError, ValueError, TypeError):
-            return []
+        rows = self._profile_records()
+        allowed = set(Connection.__dataclass_fields__) - {"password", "key_passphrase", "sudo_password"}
+        profiles = [Connection(**{k: v for k, v in row.items() if k in allowed}) for row in rows]
+        self._unread_credentials.intersection_update(connection.identifier for connection in profiles)
+        for connection in profiles:
+            if not connection.remember:
+                self._unread_credentials.discard(connection.identifier)
+                continue
+            try:
+                values = self.vault.get(connection.identifier)
+                if not isinstance(values, dict):
+                    raise ValueError()
+                for key in ("password", "key_passphrase", "sudo_password"):
+                    if isinstance(values.get(key), str):
+                        setattr(connection, key, values[key])
+                self._unread_credentials.discard(connection.identifier)
+            except (ManagerError, ValueError, TypeError):
+                self._unread_credentials.add(connection.identifier)
+                self.last_warning = "本机登录信息未能读取；原凭据保持不变。请允许访问钥匙串后重新打开程序，再核对登录信息。"
+        return profiles
 
-    def save(self, profiles: list[Connection], update_identifiers=None) -> None:
-        self.last_warning = ""
+    def save(self, profiles: list[Connection], update_identifiers=None) -> str:
+        """Persist metadata and return a warning if credentials could not be saved."""
+        self._profile_records()
+        atomic_private(self.directory / "profiles.json", json.dumps([c.public_record() for c in profiles], ensure_ascii=False, indent=2))
+        warnings = []
         for connection in profiles:
             if update_identifiers is not None and connection.identifier not in update_identifiers:
                 continue
+            if connection.remember and connection.identifier in self._unread_credentials:
+                warnings.append("连接档案已保存，但未能读取的登录凭据没有改写。请允许访问钥匙串后重新打开程序，再核对登录信息。")
+                continue
             try:
                 if connection.remember:
-                    self.vault.put(connection.identifier, {key: getattr(connection, key) for key in ["password", "key_passphrase", "sudo_password"]})
+                    self.vault.put(connection.identifier, {key: getattr(connection, key) for key in ("password", "key_passphrase", "sudo_password")})
                 else:
                     self.vault.delete(connection.identifier)
-            except ManagerError as error:
-                self.last_warning = str(error)
-        atomic_private(self.directory / "profiles.json", json.dumps([c.public_record() for c in profiles], ensure_ascii=False, indent=2))
+                    self._unread_credentials.discard(connection.identifier)
+            except ManagerError:
+                warnings.append("连接档案已保存，但钥匙串操作未能全部完成。请允许访问后重新核对登录信息。")
+        self.last_warning = " ".join(dict.fromkeys(warnings))
+        return self.last_warning
 
     def remove(self, identifier):
         profiles = self.profiles()

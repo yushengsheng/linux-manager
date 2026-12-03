@@ -263,9 +263,10 @@ class DeploymentRecoveryTests(unittest.TestCase):
     def test_non_deployment_recovery_keeps_existing_specialized_routes(self):
         for operation, helper in [("uninstall", "restore_uninstall"), ("password", "restore_files")]:
             REMOTE.write_json(self.task / "status.json", {"operation": operation, "state": "recovery_failed"})
-            with mock.patch.object(REMOTE, helper) as restore, mock.patch.object(REMOTE, "restore_deployment") as deploy:
+            with mock.patch.object(REMOTE, helper, return_value=None) as restore, mock.patch.object(REMOTE, "restore_deployment") as deploy:
                 REMOTE.recover(self.identifier)
             restore.assert_called_once_with(self.identifier); deploy.assert_not_called()
+            self.assertEqual(REMOTE.status_task(self.identifier)["state"], "rolled_back")
 
     def test_gui_deployment_recovery_confirmation_describes_full_project_restore(self):
         app = object.__new__(App); app._ready = mock.Mock(return_value=True)

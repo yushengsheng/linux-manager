@@ -1,31 +1,34 @@
 # linux服务器管理
 
-在 Mac 上连接、部署和维护 Linux 服务器。最新正式安装包为 **v0.3.13**，支持 **macOS 11 或更新版本、Intel 与 Apple Silicon**。
+在 Mac 上连接、部署和维护 Linux 服务器。当前版本为 **v0.4.0**，采用 Termix 桌面工作台，仅支持 **macOS 13.5 或更新版本的 Apple Silicon（M 系列）Mac**。
 
-GitHub 主分支用于源码更新；正式安装包通过 [GitHub Releases](https://github.com/yushengsheng/linux-manager/releases/latest) 分发。当前主分支另包含本地启动、发布目录和文档整理，业务功能与 v0.3.13 一致。
+GitHub 主分支用于源码更新。桌面入口和构建工具仅支持 Apple Silicon；远程 Linux 服务器的架构支持保持不变。
 
-## 下载独立安装包
+## 下载与安装
 
-1. 从 [最新发布](https://github.com/yushengsheng/linux-manager/releases/latest) 下载 `linux-server-manager-macOS-universal2-v0.3.13.zip`，用同页 `.sha256` 或 `SHA256SUMS` 核验。
-2. 正常退出旧程序，解压完整文件夹，将 `linux服务器管理.app` 和 `启动linux服务器管理.app` 保留在一起。
-3. 双击 `启动linux服务器管理.app`。安装包自带 Python、Tk 和运行依赖，无需安装开发环境。
+从 [v0.4.0 发布页](https://github.com/yushengsheng/linux-manager/releases/tag/v0.4.0) 下载 `linux-server-manager-macOS-arm64-v0.4.0.zip`，核对同页 SHA256SUMS，解压后打开 `linux服务器管理 v0.4.0.app`。独立应用自带运行环境，可移至“应用程序”；无需安装 Python、Node.js 或 Rust。使用前正常退出旧版本。
 
-更新沿用这台 Mac 原有的服务器档案、项目缓存和钥匙串。新电脑需要自己的连接资料。安装包使用临时签名，未经过 Apple 开发者公证；确认来源及校验值后，如被拦截，按 macOS「隐私与安全性」提示允许打开。
+应用为临时签名，未经过 Apple 开发者公证；系统如拦截，可在确认来源后通过“系统设置 → 隐私与安全性”允许打开。
+
+此前已发布的 [v0.3.13](https://github.com/yushengsheng/linux-manager/releases/tag/v0.3.13) 保留原有 Tk 界面与交付格式。它保留旧界面和 Intel Mac 支持，历史发行文件继续提供。
+
+当前源码沿用这台 Mac 原有的服务器档案、项目缓存和钥匙串，程序名称及窗口显示对应版本号。新电脑需要自己的连接资料。
 
 ## 本地直接运行最新版源码
 
 已有本地环境时，只需双击根目录 **`启动本地最新版.app`**。更新源码后正常退出旧窗口，再打开同一个入口；运行中的进程不会自动加载修改。日常开发无需生成安装包或带版本号的程序目录。
 
-首次从源码安装时，准备带 Tk 的 Python 3.11 或更新版本，在项目根目录执行：
+首次从源码安装时，准备 Python 3.11、Node.js 22.12 或更新版本，以及 Rust 源码工具链（仅首次编译 Termix 官方插件沙箱时需要），在项目根目录执行：
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python desktop/prepare.py
 .venv/bin/python linux服务器管理.py --desktop-data --self-check
 osacompile -o 启动本地最新版.app scripts/启动本地最新版.applescript
 ```
 
-最后一步只创建轻量启动入口，不复制主程序或运行环境；已有入口时无需重复生成。启动器需要与源码目录放在一起，会优先使用项目虚拟环境，也支持 uv、Homebrew、Python.org 环境。它不打开终端窗口。
+最后一步只创建轻量启动入口；已有入口时无需重复生成。Termix 固定源码、锁定依赖和开发运行组件位于忽略的 `.runtime/`，不生成应用安装包。启动器需要与源码目录放在一起，会优先使用项目虚拟环境，也支持 uv、Homebrew、Python.org 环境。它不打开终端窗口。
 
 也可以在终端直接启动：
 
@@ -33,13 +36,13 @@ osacompile -o 启动本地最新版.app scripts/启动本地最新版.applescrip
 .venv/bin/python linux服务器管理.py --desktop-data
 ```
 
-`--desktop-data` 继续使用原桌面版档案与钥匙串。源码启动器不能单独复制到其他电脑；分发时使用独立安装包。
+`--desktop-data` 继续使用原桌面版档案与钥匙串。源码启动器不能单独复制到其他电脑；分发时使用独立安装包。整合边界、模块归属和新工作台操作见 [桌面开发说明](desktop/README.md)。
 
 ## 连接和日常使用
 
 1. 点击左侧「添加新服务器」，填写 SSH 地址、端口、账号和现有密码或私钥。
 2. 点击「连接并检查」，首次连接核对服务器身份；勾选「记住登录信息（仅本机）」可保存登录资料。
-3. 在「服务器概览」查看状态；「应用管理」包含「安装与配置」和「运行与备份」；账号、安全和操作记录从左侧进入。
+3. 在工作台选择服务器，查看项目列表，打开项目详情进行配置、日志与维护；终端、资源、进程、服务、容器和文件从工具入口打开。账号、安全、本机客户端与记录各有独立入口。
 4. 执行变更前核对当前服务器与预览内容。任务执行期间不能切换服务器；连接中断后可从操作记录核对原任务结果。
 
 主要功能：
@@ -54,7 +57,7 @@ osacompile -o 启动本地最新版.app scripts/启动本地最新版.applescrip
 
 ## 读取其他方式安装的项目
 
-在「应用管理 → 运行与备份」点击 **「刷新读取全部项目」**，读取结果直接合并到项目下拉列表，服务器概览同步显示。
+在工作台的项目列表点击刷新，读取结果按当前服务器显示。已发布 v0.3.13 的入口仍为「应用管理 → 运行与备份 → 刷新读取全部项目」。
 
 支持 systemd 系统／用户服务、Docker、PM2、独立监听程序和常用安装目录，包括 Hermes。列表和基础信息按服务器保存在本机，重启后恢复；需要最新状态时再次刷新。没有服务记录、未运行且位于非常用目录的项目可手动登记。
 

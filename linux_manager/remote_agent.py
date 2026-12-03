@@ -25,6 +25,7 @@ import shutil
 import socket
 import sqlite3
 import ssl
+import stat
 import subprocess
 import sys
 import tarfile
@@ -144,7 +145,7 @@ def username(value):
 
 
 def port(value):
-    require(not isinstance(value, bool), "端口格式不正确。")
+    require(isinstance(value, (str, int)) and not isinstance(value, bool), "端口格式不正确。")
     try:
         value = int(value)
     except (ValueError, TypeError):
@@ -487,6 +488,70 @@ def backup_files(paths, extra=None):
     return target
 
 
+def reserve_admin_home(home):
+    # mkdir, not an exists/useradd/exists sequence, establishes ownership even
+    # when another creator races us or useradd fails part way through.
+    try:
+        home.mkdir(mode=0o700)
+    except FileExistsError:
+        raise OperationError("目标家目录已经存在，已保留原目录；请使用其他账号名。") from None
+    info = home.lstat()
+    token = secrets.token_hex(32)
+    marker = ".linux-manager-home-" + TASK.name
+    private_write(home / marker, token)
+    write_json(TASK / "backup/created-home.json", {"task": TASK.name, "path": str(home), "device": info.st_dev, "inode": info.st_ino, "token": token})
+
+
+def restore_admin_home(target, extra):
+    if not extra.get("created_home"):
+        return ""
+    home = Path(extra["created_home"])
+    if not home.exists() and not home.is_symlink():
+        return ""
+    notice = "家目录已保留：缺少可验证的本任务新建归属，或目录已被替换；旧任务也不会自动删除已有数据。"
+    record_path = target / "created-home.json"
+    marker = ".linux-manager-home-" + target.parent.name
+    try:
+        if home.parent != Path("/home") or home.parent.is_symlink() or record_path.is_symlink():
+            return notice
+        record = json.loads(record_path.read_text())
+        if not isinstance(record, dict) or record.get("task") != target.parent.name or record.get("path") != str(home) or not re.fullmatch(r"[0-9a-f]{64}", str(record.get("token", ""))):
+            return notice
+        descriptor = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (OSError, ValueError):
+        return notice
+    try:
+        info = os.fstat(descriptor)
+        if (info.st_dev, info.st_ino) != (record.get("device"), record.get("inode")):
+            return notice
+        try:
+            proof = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
+            try:
+                if not stat.S_ISREG(os.fstat(proof).st_mode) or os.read(proof, 65) != record["token"].encode():
+                    return notice
+            finally:
+                os.close(proof)
+        except OSError:
+            return notice
+        # Delete only through the verified directory descriptor. A replacement
+        # of /home/name after verification must never redirect recursive cleanup.
+        for name in os.listdir(descriptor):
+            if stat.S_ISDIR(os.stat(name, dir_fd=descriptor, follow_symlinks=False).st_mode):
+                shutil.rmtree(name, dir_fd=descriptor)
+            else:
+                os.unlink(name, dir_fd=descriptor)
+        try:
+            current = home.lstat()
+        except FileNotFoundError:
+            return ""
+        if stat.S_ISDIR(current.st_mode) and (current.st_dev, current.st_ino) == (info.st_dev, info.st_ino):
+            home.rmdir()
+            return ""
+        return notice
+    finally:
+        os.close(descriptor)
+
+
 def restore_files(task, *, project_only=False):
     target = ROOT / "tasks" / validate_task_id(task) / "backup"
     require((target / "manifest.json").is_file(), "该任务没有可恢复的配置备份。")
@@ -525,10 +590,7 @@ def restore_files(task, *, project_only=False):
         old = Path(extra["old_home"]); new = Path(extra["new_home"])
         if new.exists() and not old.exists():
             shutil.move(str(new), str(old))
-    if extra.get("created_home"):
-        home = Path(extra["created_home"])
-        if home.parent == Path("/home") and home.is_dir():
-            shutil.rmtree(home)
+    home_notice = restore_admin_home(target, extra)
     if extra.get("service") == "security":
         # General configuration restore must not undo individual account actions.
         write_account_denials(managed_accounts())
@@ -536,10 +598,10 @@ def restore_files(task, *, project_only=False):
         restore_update_timers(extra["update_timers"])
     if extra.get("operation") == "updates":
         # Update rollback must not reload SSH or alter firewall/account settings.
-        return
+        return home_notice
     command(["systemctl", "daemon-reload"], check=False)
     if extra.get("deployment") or project_only:
-        return
+        return home_notice
     if shutil.which("ufw"):
         if extra.get("firewall_active"):
             command(["ufw", "--force", "enable"], check=False)
@@ -551,6 +613,7 @@ def restore_files(task, *, project_only=False):
     if "fail2ban_active" in extra:
         command(["systemctl", "enable" if extra.get("fail2ban_enabled") else "disable", "fail2ban.service"], check=False)
         command(["systemctl", "restart" if extra["fail2ban_active"] else "stop", "fail2ban.service"], check=False)
+    return home_notice
 
 
 def merge_accounts(kind, current, previous, extra):
@@ -589,27 +652,30 @@ def arm_recovery(seconds=180):
     command(["systemd-run", "--quiet", "--unit=linux-manager-recover-" + identifier, "--on-active=" + str(seconds) + "s", "/usr/bin/python3", str(TASK / "runner.py"), "recover", identifier])
 
 
-def recover(identifier):
+def recover(identifier, *, only_if_idle=False):
     folder = ROOT / "tasks" / validate_task_id(identifier)
     require((folder / "status.json").is_file(), "没有找到该任务。")
-    # Wait until the runner has finished writing its configuration, then
-    # serialize recovery against connection confirmation.
+    # Timed recovery waits for the writer; manual recovery never queues behind a live task.
     with (ROOT / "operation.lock").open("a") as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | (fcntl.LOCK_NB if only_if_idle else 0))
+        except BlockingIOError:
+            raise OperationError("服务器仍有任务正在执行，未恢复配置。请等待原任务结束后核对结果。") from None
         with state_lock(folder):
             status = status_task(identifier)
             if status["state"] not in {"awaiting_verification", "running", "recovery_failed"}:
                 return
             try:
                 operation = status.get("operation")
+                home_notice = ""
                 if operation == "uninstall":
                     restore_uninstall(identifier)
                 elif operation == "deploy":
                     restore_deployment(identifier)
                 else:
-                    restore_files(identifier)
+                    home_notice = restore_files(identifier) or ""
                 message = "卸载未完成，已恢复项目文件和原服务状态。" if operation == "uninstall" else "部署未完成，已恢复原项目和服务状态。" if operation == "deploy" else "新连接未在时限内验证，已恢复原配置。"
-                status.update(state="rolled_back", progress=100, updated=now(), message=message)
+                status.update(state="rolled_back", progress=100, updated=now(), message=message + home_notice)
             except Exception as error:
                 status.update(state="recovery_failed", progress=100, updated=now(), message="配置恢复未完成，请通过云平台控制台检查；修复后可再次恢复。", diagnostic=clean(str(error)))
             write_json(folder / "status.json", status)
@@ -657,6 +723,33 @@ def system_password(params):
     return {"verification": {"username": account, "password_changed": True}, "requires_verification": True}
 
 
+def admin_home_mode():
+    # Keep standard useradd defaults; do not silently reinterpret custom home
+    # bases or skeletons now that the task reserves the directory itself.
+    defaults = Path("/etc/default/useradd")
+    if defaults.is_file():
+        for line in defaults.read_text().splitlines():
+            key, separator, value = line.partition("=")
+            if separator and key.strip() in {"HOME", "SKEL"}:
+                expected = "/home" if key.strip() == "HOME" else "/etc/skel"
+                try:
+                    values = shlex.split(value, comments=True)
+                except ValueError:
+                    values = []
+                require(len(values) == 1 and Path(values[0]) == Path(expected), "系统使用自定义家目录布局，暂不自动创建管理员；未修改账号或已有目录。")
+    definitions = {}
+    settings = Path("/etc/login.defs")
+    if settings.is_file():
+        for line in settings.read_text().splitlines():
+            parts = line.split("#", 1)[0].split()
+            if parts and parts[0] in {"HOME_MODE", "UMASK"}:
+                require(len(parts) == 2 and re.fullmatch(r"[0-7]{1,4}", parts[1]), "家目录默认权限无法安全识别，未修改账号或已有目录。")
+                definitions[parts[0]] = int(parts[1], 8)
+    mode = definitions.get("HOME_MODE", 0o777 & ~definitions.get("UMASK", 0o022))
+    require(0 <= mode <= 0o777 and mode & 0o700 == 0o700, "家目录默认权限不适合安全创建管理员，未修改账号或已有目录。")
+    return mode
+
+
 def create_admin(params):
     account = username(params.get("username"))
     require(account != "root", "请为普通管理员选择独立的账号名。")
@@ -664,11 +757,27 @@ def create_admin(params):
     value = password(params.get("new_password"))
     public = params.get("public_key", "").strip()
     require(not public or re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+(?: [^\n]*)?", public), "仅接受有效的 Ed25519 公钥。")
-    backup_files(["/etc/passwd", "/etc/shadow", "/etc/group", "/etc/gshadow", "/etc/subuid", "/etc/subgid", "/etc/sudoers.d", "/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d"], {"created_home": "/home/" + account, "account_users": [account]})
+    home = Path("/home") / account
+    require(not home.parent.is_symlink() and not home.exists() and not home.is_symlink(), "目标家目录已经存在或使用链接，已保留原数据；请使用其他账号名。")
+    home_mode = admin_home_mode()
+    backup_files(["/etc/passwd", "/etc/shadow", "/etc/group", "/etc/gshadow", "/etc/subuid", "/etc/subgid", "/etc/sudoers.d", "/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d"], {"created_home": str(home), "account_users": [account]})
     arm_recovery()
-    command(["useradd", "--create-home", "--shell", "/bin/bash", "--groups", "sudo", account])
+    reserve_admin_home(home)
+    command(["useradd", "--no-create-home", "--home-dir", str(home), "--shell", "/bin/bash", "--groups", "sudo", account])
     command(["chpasswd"], input=account + ":" + value + "\n")
     user = pwd.getpwnam(account)
+    require(Path(user.pw_dir) == home, "新账号家目录与任务记录不一致，已停止配置。")
+    # useradd must not claim an independently created home. Initialize the
+    # atomically reserved directory with the usual skeleton instead.
+    skeleton = Path("/etc/skel")
+    if skeleton.is_dir():
+        shutil.copytree(skeleton, home, symlinks=True, dirs_exist_ok=True)
+    home.chmod(home_mode)
+    marker = home / (".linux-manager-home-" + TASK.name)
+    for item in home.rglob("*"):
+        if item != marker:
+            os.chown(item, user.pw_uid, user.pw_gid, follow_symlinks=False)
+    os.chown(home, user.pw_uid, user.pw_gid)
     if public:
         folder = Path(user.pw_dir) / ".ssh"
         folder.mkdir(mode=0o700)
@@ -1778,6 +1887,7 @@ def configuration_restore(params):
     require(manifest_path.exists(), "所选任务没有备份。")
     manifest = json.loads(manifest_path.read_text())
     require(manifest.get("extra", {}).get("service") in {"security", "hysteria2", "reality", "xui", "nginx"}, "账号数据库仅允许由原任务的恢复机制处理，不能覆盖其他账号变更。")
+    require("service" not in params or params["service"] == manifest["extra"]["service"], "备份不属于当前所选项目，未恢复配置。请核对项目及备份编号。")
     current_paths = [row["path"] for row in manifest["paths"]]
     kind = manifest["extra"]["service"]
     extra = {"firewall_active": firewall_snapshot()["active"], "service": kind}
@@ -1819,6 +1929,7 @@ def run_task(identifier):
         except Exception as error:
             recovery_failed = False
             recovery_diagnostic = ""
+            home_notice = ""
             if params["operation"] == "uninstall" and (TASK / "uninstall/manifest.json").exists():
                 try:
                     restore_uninstall(identifier)
@@ -1830,13 +1941,14 @@ def run_task(identifier):
                     if params["operation"] == "deploy":
                         restore_deployment(identifier)
                     else:
-                        restore_files(identifier)
+                        home_notice = restore_files(identifier) or ""
                 except Exception as recovery_error:
                     recovery_failed = True
                     recovery_diagnostic = clean(type(recovery_error).__name__ + ": " + str(recovery_error))
             command(["systemctl", "stop", "linux-manager-recover-" + identifier + ".timer"], check=False)
             status = json.loads((TASK / "status.json").read_text())
             status.update(state="recovery_failed" if recovery_failed else "failed", progress=100, updated=now(), message="操作失败且配置恢复未完成，请通过云平台控制台检查。" if recovery_failed else ("卸载未完成，已恢复项目文件和原服务状态。" if params["operation"] == "uninstall" and (TASK / "uninstall/manifest.json").exists() else "部署未完成，已恢复原项目。" if params["operation"] == "deploy" and (TASK / "backup/manifest.json").exists() else "") + (clean(error) if isinstance(error, OperationError) else "执行出现异常，已保留任务记录。请查看脱敏诊断。"))
+            status["message"] += home_notice
             status["diagnostic"] = clean(type(error).__name__ + ": " + str(error))
             if recovery_diagnostic:
                 status["recovery_diagnostic"] = recovery_diagnostic
@@ -1987,7 +2099,7 @@ def dispatch(request):
     if operation == "confirm":
         return confirm_task(request.get("task_id"))
     if operation == "recover":
-        recover(request.get("task_id"))
+        recover(request.get("task_id"), only_if_idle=request.get("only_if_idle") is True)
         return status_task(request.get("task_id"))
     if operation == "details":
         return connection_details(request)

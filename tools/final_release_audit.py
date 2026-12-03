@@ -1,10 +1,11 @@
-"""Read-only audit of a local universal Mac release; never loads user profiles."""
+"""Read-only audit of a legacy arm64 Mac package; never loads user profiles."""
 from pathlib import Path, PurePosixPath
 import argparse
 import hashlib
 import json
 import os
 import plistlib
+import re
 import stat
 import subprocess
 import sys
@@ -16,8 +17,8 @@ from linux_manager import APP_NAME, VERSION
 from tools.build_desktop import source_hashes
 
 RELEASE_ROOT = BASE / 'dist' / 'release'
-DEFAULT_RELEASE_DIR = RELEASE_ROOT / ('新版v' + VERSION + '-Mac通用')
-DEFAULT_ARCHIVE = RELEASE_ROOT / ('linux-server-manager-macOS-universal2-v' + VERSION + '.zip')
+DEFAULT_RELEASE_DIR = RELEASE_ROOT / ('旧Tk兼容v' + VERSION + '-MacM系列')
+DEFAULT_ARCHIVE = RELEASE_ROOT / ('linux-server-manager-legacy-tk-macOS-arm64-v' + VERSION + '.zip')
 
 FORBIDDEN = {'profiles.json', 'history.json', 'current.json', 'test-connection.json', 'known_hosts',
              'askpass.sock', 'session.sock', '.git', '.env', 'client-config-backups', 'client-config-directories.json',
@@ -33,6 +34,12 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def private_path(parts):
+    return any(part in FORBIDDEN or part.startswith('.env.')
+               or re.fullmatch(r'id_(?:rsa|dsa|ecdsa|ed25519)(?:[._-].*)?', part)
+               for part in parts)
+
+
 def run(arguments):
     result = subprocess.run(arguments, capture_output=True, text=True, timeout=60)
     require(result.returncode == 0, '程序或系统工具检查失败：' + Path(arguments[0]).name)
@@ -45,7 +52,7 @@ def audit_archive(release, archive, checksum):
     with archive.open('rb') as stream:
         require(hashlib.file_digest(stream, 'sha256').hexdigest() == expected[0], '安装包 SHA-256 不匹配。')
     local = {str(path.relative_to(release)): path for path in release.rglob('*') if path.is_file() or path.is_symlink()}
-    require(local and not any(set(Path(name).parts) & FORBIDDEN for name in local), '交付目录包含本机数据或缓存。')
+    require(local and not any(private_path(Path(name).parts) for name in local), '交付目录包含本机数据或缓存。')
     with zipfile.ZipFile(archive) as package:
         require(package.testzip() is None, 'ZIP CRC 检查失败。')
         found = set()
@@ -54,7 +61,7 @@ def audit_archive(release, archive, checksum):
             require(parts and not entry.filename.startswith('/') and '..' not in parts, 'ZIP 包含无效路径。')
             if parts[0] == '__MACOSX':
                 continue  # ditto stores macOS resource forks here.
-            require(parts[0] == release.name and not set(parts) & FORBIDDEN, 'ZIP 包含非交付文件或本机数据。')
+            require(parts[0] == release.name and not private_path(parts), 'ZIP 包含非交付文件或本机数据。')
             if entry.is_dir():
                 continue
             name = str(PurePosixPath(*parts[1:]))
@@ -97,7 +104,7 @@ def audit(release, archive, checksum):
             magic = stream.read(4)
         if magic not in MACHO:
             continue
-        require({'arm64', 'x86_64'}.issubset(run(['/usr/bin/lipo', '-archs', str(path)]).split()), '应用包含单架构运行文件。')
+        require('arm64' in run(['/usr/bin/lipo', '-archs', str(path)]).split(), '应用缺少M芯片Mac所需的arm64运行文件。')
         for line in run(['/usr/bin/otool', '-L', str(path)]).splitlines():
             if line.startswith('\t'):
                 dependency = line.strip().split(' (', 1)[0]
@@ -107,17 +114,16 @@ def audit(release, archive, checksum):
     for path in (main / 'Contents/Resources/linux_manager').glob('*.py'):
         require(hashlib.sha256(path.read_bytes()).hexdigest() == manifest['sources'].get('linux_manager/' + path.name),
                 '嵌入的服务器代码与源码清单不一致。')
-    for architecture in ['arm64', 'x86_64']:
-        output = run(['/usr/bin/arch', '-' + architecture, str(binaries[main]), '--self-check'])
-        require((APP_NAME + '：环境检查通过。') in output, '图形运行环境自检未确认。')
+    output = run(['/usr/bin/arch', '-arm64', str(binaries[main]), '--self-check'])
+    require((APP_NAME + '：环境检查通过。') in output, '图形运行环境自检未确认。')
     audit_archive(release, archive, checksum)
     return {'release_audit_passed': True, 'version': VERSION, 'source_matches': True,
-            'universal_macho_files': count, 'signatures_valid': True, 'external_build_paths_absent': True,
-            'self_check_architectures': ['arm64', 'x86_64'], 'archive_matches_delivery': True, 'sha256_valid': True}
+            'arm64_macho_files': count, 'signatures_valid': True, 'external_build_paths_absent': True,
+            'self_check_architectures': ['arm64'], 'archive_matches_delivery': True, 'sha256_valid': True}
 
 
 def main():
-    parser = argparse.ArgumentParser(description='只读检查本地 Mac 通用安装包，不读取连接档案或操作服务器')
+    parser = argparse.ArgumentParser(description='只读检查旧Tk的M芯片Mac(arm64)兼容包；当前Termix请用audit_termix_release.py')
     parser.add_argument('--release-dir', type=Path, default=DEFAULT_RELEASE_DIR)
     parser.add_argument('--archive', type=Path, default=DEFAULT_ARCHIVE)
     parser.add_argument('--checksum', type=Path)

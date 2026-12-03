@@ -1,0 +1,17 @@
+{
+  "workspace": { "title": "Server workspace" },
+  "layout": {
+    "name": "Linux Server Manager",
+    "description": "A clear local workspace centered on servers and projects"
+  },
+  "auth": {
+    "label": "Local Keychain",
+    "description": "Connect using existing local profiles and the macOS Keychain."
+  },
+  "permissions": {
+    "use": {
+      "title": "Use local manager",
+      "description": "Read local profiles and manage the selected server and applications."
+    }
+  }
+}

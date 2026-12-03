@@ -248,7 +248,7 @@ class PasswordPersistenceTests(unittest.TestCase):
         self.assertEqual(updated.password, connection.password)
         self.assertFalse(updated.remember)
         saved = self.vault.get(self.alias)
-        self.assertEqual(saved, {"host": connection.host, "username": "alternate", "password": self.password})
+        self.assertEqual(saved, {"host": connection.host, "port": connection.port, "username": "alternate", "password": self.password})
         self.assertEqual(self.store.profiles()[0].password, "")
 
     def test_failure_keeps_proposed_copy_and_does_not_overwrite_working_credentials(self):
@@ -331,13 +331,19 @@ class PasswordPersistenceTests(unittest.TestCase):
         identifier = secrets.token_bytes(12).hex()
         alias = vault_alias("task-password", identifier)
         self.vault.put(alias, {"host": self.connection.host, "username": "owner", "password": self.password})
-        self.store.record({"task_id": identifier, "operation": "password", "state": "succeeded"})
+        self.store.record({"task_id": identifier, "server_id": self.connection.identifier, "operation": "password", "state": "succeeded"})
+        foreign_id = secrets.token_bytes(12).hex()
+        foreign_alias = vault_alias("task-password", foreign_id)
+        foreign = {"host": self.connection.host, "port": self.connection.port + 1, "username": "owner", "password": secrets.token_urlsafe(30)}
+        self.vault.put(foreign_alias, foreign)
+        self.store.record({"task_id": foreign_id, "server_id": "b" * 16, "operation": "password", "state": "succeeded"})
         pending = self.success | {"state": "awaiting_verification", "result": {"verification": {"username": "renamed"}}}
         self.ssh.call.side_effect = [{"task_id": self.identifier}, pending, {}, self.success]
         self.controller.trust_same_server = mock.Mock()
         self.controller.execute(self.connection, {"operation": "rename_user", "old_username": "owner", "new_username": "renamed"})
         self.assertEqual(self.vault.get(alias)["username"], "renamed")
         self.assertEqual(self.vault.get(alias)["password"], self.password)
+        self.assertEqual(self.vault.get(foreign_alias), foreign)
 
     def test_delete_account_clears_recorded_password_copies_only_for_target_host_and_account(self):
         aliases = []
@@ -345,7 +351,7 @@ class PasswordPersistenceTests(unittest.TestCase):
             identifier = secrets.token_bytes(12).hex()
             alias = vault_alias("task-password", identifier)
             self.vault.put(alias, {"host": host, "username": user, "password": secrets.token_urlsafe(30)})
-            self.store.record({"task_id": identifier, "operation": "password", "state": "succeeded"})
+            self.store.record({"task_id": identifier, "server_id": self.connection.identifier, "operation": "password", "state": "succeeded"})
             aliases.append(alias)
         self.ssh.call.side_effect = [{}, {"task_id": self.identifier}, self.success | {"operation": "delete_user"}]
         self.controller.execute(self.connection, {"operation": "delete_user", "username": "alternate"})

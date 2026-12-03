@@ -1,0 +1,121 @@
+.lm-resources {
+  border-bottom: 1px solid var(--border);
+  padding: 20px 28px;
+}
+.lm-resource-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.lm-resource-header h2 {
+  font-size: 14px;
+}
+.lm-resource-header p,
+.lm-workspace .lm-resource-note {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  margin: 5px 0 0;
+}
+.lm-resource-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+.lm-resource-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.lm-resource-card {
+  padding: 16px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card, var(--background));
+}
+.lm-resource-card h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+}
+.lm-resource-card h3 svg {
+  color: var(--lm-accent);
+}
+.lm-resource-reading {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin: 12px 0;
+}
+.lm-resource-reading strong {
+  font-size: 25px;
+  line-height: 1.2;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.lm-resource-reading > span,
+.lm-resource-card dt {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.lm-resource-track {
+  height: 5px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--muted);
+}
+.lm-resource-track > span {
+  display: block;
+  height: 100%;
+  background: var(--lm-accent);
+  border-radius: inherit;
+}
+.lm-resource-amounts,
+.lm-resource-load-values {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 12px 0 0;
+}
+.lm-resource-card dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.lm-resource-load-values {
+  margin: 18px 0 16px;
+}
+.lm-resource-load-values dd {
+  font-size: 22px;
+}
+@media (max-width: 1000px) {
+  .lm-resources {
+    padding: 18px 20px;
+  }
+  .lm-resource-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .lm-resource-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lm-resource-load {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 620px) {
+  .lm-resources {
+    padding: 16px;
+  }
+  .lm-resource-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .lm-resource-actions {
+    flex-wrap: wrap;
+  }
+}

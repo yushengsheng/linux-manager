@@ -1,6 +1,6 @@
 #!/bin/sh
 # Source launcher only. Standalone desktop packages include their own runtime.
-probe='import sys, signal; signal.alarm(8); assert sys.version_info >= (3, 11); import tkinter, tomllib, segno; root=tkinter.Tk(); root.withdraw(); root.destroy()'
+probe='import sys, signal; signal.alarm(8); assert sys.version_info >= (3, 11); import tomllib, segno'
 for candidate in \
     "${LINUX_MANAGER_PYTHON:-}" \
     "${1:-}/.venv/bin/python3" \

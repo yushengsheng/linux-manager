@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import json
 from pathlib import Path
 import subprocess
@@ -102,6 +103,30 @@ class SubmissionReceiptTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(second["state"], "succeeded")
         restore.assert_not_called()
+
+    def test_manual_recovery_restores_an_orphan_but_never_queues_behind_a_live_runner(self):
+        REMOTE.start_task({"operation": "deploy", "service": "nginx"}, self.identifier)
+        folder = self.root / "tasks" / self.identifier
+        status = REMOTE.status_task(self.identifier) | {"state": "running"}
+        REMOTE.write_json(folder / "status.json", status)
+        with mock.patch.object(REMOTE, "restore_deployment") as restore:
+            with (self.root / "operation.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaisesRegex(REMOTE.OperationError, "仍有任务正在执行"):
+                    REMOTE.recover(self.identifier, only_if_idle=True)
+                self.assertEqual(REMOTE.status_task(self.identifier)["state"], "running")
+                restore.assert_not_called()
+            REMOTE.recover(self.identifier, only_if_idle=True)
+            restore.assert_called_once_with(self.identifier)
+            self.assertEqual(REMOTE.status_task(self.identifier)["state"], "rolled_back")
+            REMOTE.recover(self.identifier, only_if_idle=True)
+            restore.assert_called_once()
+
+    def test_manual_recovery_rpc_preserves_the_nonblocking_lock_option(self):
+        REMOTE.start_task({"operation": "deploy"}, self.identifier)
+        with mock.patch.object(REMOTE.os, "geteuid", return_value=0), mock.patch.object(REMOTE, "recover") as recover:
+            REMOTE.dispatch({"action": "recover", "task_id": self.identifier, "only_if_idle": True})
+        recover.assert_called_once_with(self.identifier, only_if_idle=True)
 
     def test_recovery_winning_race_cannot_be_confirmed_or_resubmitted(self):
         params = {"operation": "prepare_key"}

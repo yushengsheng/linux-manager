@@ -1,0 +1,17 @@
+{
+  "repository": "https://github.com/Termix-SSH/Termix.git",
+  "version": "26.11.3",
+  "commit": "7fd85ccbfe52afaac0007bf5b23295aecc447496",
+  "npm": "11.6.2",
+  "minimum_macos": "13.5",
+  "plugins": [
+    "classic-themes",
+    "ssh-terminal",
+    "host-metrics",
+    "process-manager",
+    "service-manager",
+    "docker",
+    "file-manager",
+    "snippets"
+  ]
+}

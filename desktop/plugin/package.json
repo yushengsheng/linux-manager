@@ -1,0 +1,18 @@
+{
+  "name": "linux-manager-termix-plugin",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "termix-plugin build",
+    "validate": "termix-plugin validate",
+    "typecheck": "tsc -p .",
+    "test": "termix-plugin test"
+  },
+  "peerDependencies": {
+    "@termix-ssh/plugin-sdk": "2.11.0",
+    "react": "^19.2.0",
+    "express": "^5.2.0"
+  },
+  "engines": {"node": ">=22.12.0"}
+}
